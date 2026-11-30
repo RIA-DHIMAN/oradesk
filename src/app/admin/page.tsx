@@ -314,13 +314,28 @@ export default function SuperAdminPage() {
           border-radius: 999px;
           box-shadow: 0 4px 14px rgba(0,51,57,0.12);
         }
-        .admin-header-logo { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 9px; background: #00666b; color: #ffffff; display: grid; place-items: center; font-size: 12px; font-weight: 800; letter-spacing: -0.5px; }
-        .admin-header-logo-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
+        .admin-header-logo { width: 38px; height: 38px; flex: 0 0 38px; border-radius: 10px; object-fit: cover; box-shadow: 0 2px 8px rgba(0, 102, 107, 0.4); display: block; }
+        .admin-header-logo-wrap { display: flex; align-items: center; gap: 12px; min-width: 0; }
         .admin-header-copy { min-width: 0; }
-        .admin-header-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-        .admin-header-title { font-size: 17px; font-weight: 700; margin: 0; letter-spacing: -0.2px; line-height: 1.25; }
-        .admin-header-sub { margin: 2px 0 0 0; font-size: 12px; color: #8aa7a8; }
-        .admin-header-actions { display: flex; align-items: center; justify-self: end; gap: 10px; }
+        .admin-header-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+        .admin-header-title { font-size: 17px; font-weight: 700; margin: 0; letter-spacing: -0.2px; line-height: 1.25; color: #ffffff; }
+        .admin-header-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          background: #00474e;
+          color: #5eead4;
+          font-size: 11px;
+          font-weight: 700;
+          padding: 2px 8px;
+          border-radius: 999px;
+          border: 1px solid #00666b;
+          white-space: nowrap;
+          flex-shrink: 0;
+        }
+        .admin-header-badge-dot { width: 6px; height: 6px; border-radius: 50%; background: #14b8a6; display: inline-block; }
+        .admin-header-sub { margin: 2px 0 0 0; font-size: 12px; color: #8aa7a8; line-height: 1.3; }
+        .admin-header-actions { display: flex; align-items: center; justify-self: end; gap: 10px; flex-shrink: 0; }
         .admin-header-btn {
           height: 36px; padding: 0 14px; border-radius: 999px;
           font-size: 13px; font-weight: 600;
