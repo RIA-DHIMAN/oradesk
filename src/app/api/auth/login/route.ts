@@ -114,6 +114,12 @@ export async function POST(req: Request) {
     return response;
   } catch (err: any) {
     console.error("Login route error:", err);
-    return NextResponse.json({ error: "Internal server error." }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: err?.message || "Internal server error.",
+        code: err?.code,
+      },
+      { status: 500 }
+    );
   }
 }
