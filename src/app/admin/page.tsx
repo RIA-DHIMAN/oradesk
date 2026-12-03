@@ -27,8 +27,13 @@ import {
   AlertCircle,
   X,
   Lock,
-  Smartphone
+  Smartphone,
+  Upload,
+  Database,
+  FileSpreadsheet,
+  CheckCircle2
 } from "lucide-react";
+import { csvCell, extractBackupDocuments, mapCsvToPatients } from "../../lib/data-transfer";
 
 interface User {
   id: string;
@@ -131,6 +136,27 @@ export default function SuperAdminPage() {
   const [editName, setEditName] = useState("");
   const [editPasscode, setEditPasscode] = useState("");
   const [editRole, setEditRole] = useState("");
+
+  // Import / Export Data Modal State
+  const [showDataModal, setShowDataModal] = useState(false);
+  const [dataTransferBusy, setDataTransferBusy] = useState(false);
+  const [dataTransferMsg, setDataTransferMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [pendingCsvText, setPendingCsvText] = useState<string | null>(null);
+  const [pendingCsvInfo, setPendingCsvInfo] = useState<{
+    fileName: string;
+    count: number;
+    skipped: number;
+    sampleNames: string[];
+  } | null>(null);
+  const [pendingBackupPayload, setPendingBackupPayload] = useState<unknown | null>(null);
+  const [pendingBackupInfo, setPendingBackupInfo] = useState<{
+    fileName: string;
+    patients: number;
+    appointments: number;
+    lab: number;
+    settings: number;
+    skipped: number;
+  } | null>(null);
 
   const fetchData = useCallback(async () => {
     try {
@@ -288,6 +314,154 @@ export default function SuperAdminPage() {
 
   const togglePasscodeVisibility = (id: string) => {
     setVisiblePasscodes((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const openDataModal = () => {
+    setDataTransferMsg(null);
+    setPendingCsvText(null);
+    setPendingCsvInfo(null);
+    setPendingBackupPayload(null);
+    setPendingBackupInfo(null);
+    setShowDataModal(true);
+  };
+
+  const handleExportUsersCsv = () => {
+    const todayStr = new Date().toISOString().split("T")[0];
+    const rows = [
+      ["Name", "Role", "Login ID", "Account Status", "Connected IP", "Last Login"],
+      ...displayedUsers.map((u) => [
+        u.name,
+        u.role,
+        u.loginId,
+        u.isActive ? "Active" : "Disabled",
+        u.lastIp || "",
+        u.lastLogin ? new Date(u.lastLogin).toISOString() : "",
+      ]),
+    ];
+    const csv = "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `OraDesk-users-${todayStr}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setDataTransferMsg({ type: "success", text: `Exported ${displayedUsers.length} user accounts to CSV.` });
+  };
+
+  const handleSelectCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setDataTransferMsg(null);
+    try {
+      const text = await file.text();
+      const { patients, skipped } = mapCsvToPatients(text);
+      if (patients.length === 0) {
+        setPendingCsvText(null);
+        setPendingCsvInfo(null);
+        setDataTransferMsg({
+          type: "error",
+          text: 'No valid patient rows found in CSV. Ensure the file has a "Name" column with data.',
+        });
+        return;
+      }
+      setPendingCsvText(text);
+      setPendingCsvInfo({
+        fileName: file.name,
+        count: patients.length,
+        skipped,
+        sampleNames: patients.slice(0, 4).map((p) => p.name),
+      });
+    } catch {
+      setDataTransferMsg({ type: "error", text: "Could not read CSV file." });
+    }
+  };
+
+  const handleImportPatientsCsv = async () => {
+    if (!pendingCsvText) return;
+    try {
+      setDataTransferBusy(true);
+      setDataTransferMsg(null);
+      const res = await fetch("/api/patients/csv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csvText: pendingCsvText }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to import patients");
+      setPendingCsvText(null);
+      setPendingCsvInfo(null);
+      setDataTransferMsg({
+        type: "success",
+        text: `Imported ${data.imported} patient records into clinic database${data.skipped ? ` (${data.skipped} skipped)` : ""}.`,
+      });
+      fetchData();
+    } catch (err: any) {
+      setDataTransferMsg({ type: "error", text: err.message || "Failed to import patients." });
+    } finally {
+      setDataTransferBusy(false);
+    }
+  };
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setDataTransferMsg(null);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText);
+      const { valid, documents, skipped, counts } = extractBackupDocuments(parsed);
+      if (!valid || documents.length === 0) {
+        setPendingBackupPayload(null);
+        setPendingBackupInfo(null);
+        setDataTransferMsg({
+          type: "error",
+          text: "Invalid or empty OraDesk JSON backup file.",
+        });
+        return;
+      }
+      setPendingBackupPayload(parsed);
+      setPendingBackupInfo({
+        fileName: file.name,
+        patients: counts.patients,
+        appointments: counts.appointments,
+        lab: counts.lab,
+        settings: counts.settings,
+        skipped,
+      });
+    } catch {
+      setDataTransferMsg({ type: "error", text: "Invalid JSON file. Please select an OraDesk backup." });
+    }
+  };
+
+  const handleRestoreBackupJson = async () => {
+    if (!pendingBackupPayload) return;
+    try {
+      setDataTransferBusy(true);
+      setDataTransferMsg(null);
+      const res = await fetch("/api/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pendingBackupPayload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to restore backup");
+      setPendingBackupPayload(null);
+      setPendingBackupInfo(null);
+      setDataTransferMsg({
+        type: "success",
+        text: `Restored ${data.restored} clinic records (Patients: ${data.counts?.patients || 0}, Appointments: ${data.counts?.appointments || 0}, Lab: ${data.counts?.lab || 0}).`,
+      });
+      fetchData();
+    } catch (err: any) {
+      setDataTransferMsg({ type: "error", text: err.message || "Failed to restore backup." });
+    } finally {
+      setDataTransferBusy(false);
+    }
   };
 
 
@@ -528,13 +702,15 @@ export default function SuperAdminPage() {
             <ArrowLeft size={15} /><span className="admin-header-btn-text"> Open Clinic App</span>
           </a>
 
-          <a
-            href="/api/backup"
+          <button
+            type="button"
+            onClick={openDataModal}
             className="admin-header-btn"
-            style={{ background: "#00666b", color: "#ffffff", border: "1px solid #008289" }}
+            title="Import & Export Data"
+            style={{ background: "#00666b", color: "#ffffff", border: "1px solid #008289", cursor: "pointer" }}
           >
-            <Download size={15} /><span className="admin-header-btn-text"> Download Backup</span>
-          </a>
+            <Database size={15} /><span className="admin-header-btn-text"> Import / Export</span>
+          </button>
 
           <button
             onClick={handleLogout}
@@ -699,7 +875,7 @@ export default function SuperAdminPage() {
                 />
               </div>
 
-              <div className="admin-role-filter" style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <div className="admin-role-filter" style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                 <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>Role:</span>
                 <select
                   value={roleFilter}
@@ -722,6 +898,27 @@ export default function SuperAdminPage() {
                   <option value="STAFF">Staff</option>
                   <option value="SUPER_ADMIN">Super Admins</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={openDataModal}
+                  style={{
+                    height: "36px",
+                    padding: "0 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#00666b",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <FileSpreadsheet size={14} /> Import / Export Data
+                </button>
               </div>
             </div>
 
@@ -1548,6 +1745,333 @@ export default function SuperAdminPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Import / Export Clinic & Patient Data */}
+      {showDataModal && (
+        <div
+          className="admin-modal-backdrop"
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: "rgba(0, 20, 25, 0.45)",
+            backdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "20px",
+            zIndex: 100,
+          }}
+        >
+          <div
+            className="admin-modal"
+            style={{
+              background: "#ffffff",
+              borderRadius: "16px",
+              maxWidth: "560px",
+              width: "100%",
+              padding: "26px",
+              boxShadow: "0 20px 45px rgba(0, 0, 0, 0.15)",
+              border: "1px solid #e2e8f0",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+              <h3 style={{ fontSize: "18px", fontWeight: 800, color: "#0f172a", margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
+                <Database size={18} color="#00666b" /> Import & Export Data
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowDataModal(false)}
+                style={{ background: "none", border: 0, cursor: "pointer", color: "#94a3b8" }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <p style={{ fontSize: "13px", color: "#64748b", marginBottom: "18px" }}>
+              Export or import patient records (CSV/Excel), restore full clinic JSON backups, or export user accounts.
+            </p>
+
+            {dataTransferMsg && (
+              <div
+                style={{
+                  padding: "10px 14px",
+                  borderRadius: "10px",
+                  marginBottom: "16px",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  background: dataTransferMsg.type === "success" ? "#ecfdf5" : "#fef2f2",
+                  color: dataTransferMsg.type === "success" ? "#047857" : "#b91c1c",
+                  border: `1px solid ${dataTransferMsg.type === "success" ? "#a7f3d0" : "#fecaca"}`,
+                }}
+              >
+                {dataTransferMsg.type === "success" ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                <span>{dataTransferMsg.text}</span>
+              </div>
+            )}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              {/* Section 1: Patient Records CSV */}
+              <div style={{ border: "1px solid #e2e8f0", borderRadius: "12px", padding: "16px", background: "#f8fafc" }}>
+                <div style={{ fontSize: "14px", fontWeight: 800, color: "#0f172a", marginBottom: "4px" }}>
+                  Patient Records (CSV / Excel)
+                </div>
+                <p style={{ fontSize: "12px", color: "#64748b", margin: "0 0 12px 0" }}>
+                  Export all clinic patients to spreadsheet or bulk import new patients from a CSV file.
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                  <a
+                    href="/api/patients/csv"
+                    style={{
+                      height: "36px",
+                      padding: "0 14px",
+                      borderRadius: "8px",
+                      background: "#00666b",
+                      color: "#ffffff",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      textDecoration: "none",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    <Download size={14} /> Export Patients (CSV)
+                  </a>
+
+                  <label
+                    style={{
+                      height: "36px",
+                      padding: "0 14px",
+                      borderRadius: "8px",
+                      background: "#ffffff",
+                      color: "#0f172a",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    <Upload size={14} /> Import Patients (CSV)
+                    <input type="file" accept=".csv,text/csv" onChange={handleSelectCsvFile} hidden />
+                  </label>
+
+                  <a
+                    href="/api/patients/csv?template=1"
+                    style={{
+                      height: "36px",
+                      padding: "0 12px",
+                      borderRadius: "8px",
+                      background: "#ffffff",
+                      color: "#475569",
+                      border: "1px solid #e2e8f0",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      textDecoration: "none",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    Sample CSV
+                  </a>
+                </div>
+
+                {pendingCsvInfo && (
+                  <div style={{ marginTop: "12px", padding: "12px", borderRadius: "10px", background: "#ffffff", border: "1px solid #cbd5e1" }}>
+                    <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}>
+                      Ready to import {pendingCsvInfo.count} patients from {pendingCsvInfo.fileName}
+                    </div>
+                    <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "10px" }}>
+                      Preview: {pendingCsvInfo.sampleNames.join(", ")}
+                      {pendingCsvInfo.count > pendingCsvInfo.sampleNames.length
+                        ? ` (+${pendingCsvInfo.count - pendingCsvInfo.sampleNames.length} more)`
+                        : ""}
+                      {pendingCsvInfo.skipped ? ` • ${pendingCsvInfo.skipped} empty rows skipped` : ""}
+                    </div>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <button
+                        type="button"
+                        disabled={dataTransferBusy}
+                        onClick={handleImportPatientsCsv}
+                        style={{
+                          height: "34px",
+                          padding: "0 14px",
+                          borderRadius: "8px",
+                          border: 0,
+                          background: "#00666b",
+                          color: "#ffffff",
+                          fontSize: "12px",
+                          fontWeight: 700,
+                          cursor: dataTransferBusy ? "wait" : "pointer",
+                        }}
+                      >
+                        {dataTransferBusy ? "Importing..." : `Confirm Import (${pendingCsvInfo.count})`}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={dataTransferBusy}
+                        onClick={() => {
+                          setPendingCsvText(null);
+                          setPendingCsvInfo(null);
+                        }}
+                        style={{
+                          height: "34px",
+                          padding: "0 12px",
+                          borderRadius: "8px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Section 2: Full Clinic Backup JSON */}
+              <div style={{ border: "1px solid #e2e8f0", borderRadius: "12px", padding: "16px", background: "#f8fafc" }}>
+                <div style={{ fontSize: "14px", fontWeight: 800, color: "#0f172a", marginBottom: "4px" }}>
+                  Full Clinic Backup (JSON)
+                </div>
+                <p style={{ fontSize: "12px", color: "#64748b", margin: "0 0 12px 0" }}>
+                  Download or restore all patients, tooth charts, appointments, lab orders, and clinic settings.
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                  <a
+                    href="/api/backup"
+                    style={{
+                      height: "36px",
+                      padding: "0 14px",
+                      borderRadius: "8px",
+                      background: "#00666b",
+                      color: "#ffffff",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      textDecoration: "none",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    <Download size={14} /> Export Backup (JSON)
+                  </a>
+
+                  <label
+                    style={{
+                      height: "36px",
+                      padding: "0 14px",
+                      borderRadius: "8px",
+                      background: "#ffffff",
+                      color: "#0f172a",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    <Upload size={14} /> Restore Backup (JSON)
+                    <input type="file" accept=".json,application/json" onChange={handleSelectBackupFile} hidden />
+                  </label>
+                </div>
+
+                {pendingBackupInfo && (
+                  <div style={{ marginTop: "12px", padding: "12px", borderRadius: "10px", background: "#ffffff", border: "1px solid #cbd5e1" }}>
+                    <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}>
+                      Backup ready: {pendingBackupInfo.fileName}
+                    </div>
+                    <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "10px" }}>
+                      Patients: <b>{pendingBackupInfo.patients}</b> • Appointments: <b>{pendingBackupInfo.appointments}</b> • Lab: <b>{pendingBackupInfo.lab}</b> • Settings: <b>{pendingBackupInfo.settings}</b>
+                    </div>
+                    <div style={{ display: "flex", gap: "8px" }}>
+                      <button
+                        type="button"
+                        disabled={dataTransferBusy}
+                        onClick={handleRestoreBackupJson}
+                        style={{
+                          height: "34px",
+                          padding: "0 14px",
+                          borderRadius: "8px",
+                          border: 0,
+                          background: "#00666b",
+                          color: "#ffffff",
+                          fontSize: "12px",
+                          fontWeight: 700,
+                          cursor: dataTransferBusy ? "wait" : "pointer",
+                        }}
+                      >
+                        {dataTransferBusy ? "Restoring..." : "Confirm Restore"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={dataTransferBusy}
+                        onClick={() => {
+                          setPendingBackupPayload(null);
+                          setPendingBackupInfo(null);
+                        }}
+                        style={{
+                          height: "34px",
+                          padding: "0 12px",
+                          borderRadius: "8px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Section 3: Staff / Client Accounts CSV */}
+              <div style={{ border: "1px solid #e2e8f0", borderRadius: "12px", padding: "14px 16px", background: "#f8fafc", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <div>
+                  <div style={{ fontSize: "13px", fontWeight: 800, color: "#0f172a" }}>Staff & Client Accounts (CSV)</div>
+                  <div style={{ fontSize: "12px", color: "#64748b" }}>Export the current filtered list of {displayedUsers.length} users.</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportUsersCsv}
+                  style={{
+                    height: "34px",
+                    padding: "0 12px",
+                    borderRadius: "8px",
+                    background: "#ffffff",
+                    color: "#0f172a",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  <Download size={14} /> Export Users CSV
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

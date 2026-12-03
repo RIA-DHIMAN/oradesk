@@ -1261,6 +1261,7 @@ button.pill:hover{background:var(--tint)}
 <button type="button" class="fab" id="fab" hidden></button>
 <div class="toast" id="toast" role="status"><span id="toastMsg"></span><button type="button" id="toastUndo" data-act="undo" hidden>Undo</button></div>
 <input type="file" id="restoreFile" accept=".json,application/json" hidden>
+<input type="file" id="importCsvFile" accept=".csv,text/csv" hidden>
 <input type="file" id="logoFile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>
 
 <script src="/oradesk-bridge.js"></script>
@@ -1457,22 +1458,101 @@ async function doBackup(){
     const now=new Date().toISOString();backupInfo={last:now};render();if(db)write('settings/backup',()=>db.doc('settings/backup').set({last:now}));toast('Backup saved: '+name);}
   catch(e){if(!e||e.code!=='declined')toast('Could not save the backup. Try again.');}
 }
-function csvCell(v){v=String(v==null?'':v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}
+function csvCell(v){v=String(v==null?'':v);return /[",\r\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}
 async function doCsv(){
   if(!dl){toast('Downloads are not available in this view.');return;}
-  const rows=[['Name','Phone','Age','Sex','Medical alerts','Pending treatment','Last visit','Next visit']];
+  const rows=[['Name','Phone','Age','Sex','Medical alerts','Notes','Pending treatment','Last visit','Next visit']];
   const t=today();
   [...data.patients].sort((a,b)=>(a[1].name||'').localeCompare(b[1].name||'')).forEach(([id,p])=>{
     const ap=[...data.appointments.values()].filter(a=>a.patientId===id&&a.status!=='noshow').map(a=>a.date).sort();
     const last=ap.filter(d=>d<=t).pop()||'',next=ap.find(d=>d>t)||'';
-    rows.push([p.name,p.phone,p.age,p.sex,p.alerts,(p.plan||[]).filter(i=>!isDone(i)).map(i=>i.proc+(i.tooth?' '+i.tooth:'')).join('; '),last,next]);});
-  try{await dl.save({filename:'OraDesk-patients-'+t+'.csv',data:'﻿'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')});toast('Patient list saved');}
+    rows.push([p.name,p.phone,p.age,p.sex,p.alerts,p.notes,(p.plan||[]).filter(i=>!isDone(i)).map(i=>i.proc+(i.tooth?' '+i.tooth:'')).join('; '),last,next]);});
+  try{await dl.save({filename:'OraDesk-patients-'+t+'.csv',data:'\uFEFF'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')});toast('Patient list saved');}
   catch(e){if(!e||e.code!=='declined')toast('Could not save the file. Try again.');}
+}
+async function doCsvSample(){
+  if(!dl){toast('Downloads are not available in this view.');return;}
+  const rows=[['Name','Phone','Age','Sex','Medical alerts','Notes'],['Rohan Mehta','9810012345','34','Male','Penicillin allergy','Routine checkup'],['Ananya Singh','9810067890','29','Female','','Aesthetics consultation']];
+  try{await dl.save({filename:'OraDesk-patients-template.csv',data:'\uFEFF'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')});toast('Sample CSV template downloaded');}
+  catch(e){if(!e||e.code!=='declined')toast('Could not save the template. Try again.');}
+}
+function parseCsvRows(raw){
+  const text=String(raw||'').replace(/^\uFEFF/,''),rows=[];let row=[],cell='',q=false;
+  for(let i=0;i<text.length;i++){
+    const ch=text[i];
+    if(q){if(ch==='"'&&text[i+1]==='"'){cell+='"';i++;}else if(ch==='"')q=false;else cell+=ch;continue;}
+    if(ch==='"')q=true;
+    else if(ch===','){row.push(cell);cell='';}
+    else if(ch==='\r'||ch==='\n'){if(ch==='\r'&&text[i+1]==='\n')i++;row.push(cell);if(row.some(c=>c.trim()))rows.push(row);row=[];cell='';}
+    else cell+=ch;
+  }
+  row.push(cell);if(row.some(c=>c.trim()))rows.push(row);
+  return rows;
+}
+function mapCsvPatients(raw){
+  const rows=parseCsvRows(raw);if(rows.length<2)return {list:[],skipped:0};
+  const hd=rows[0].map(h=>h.trim().toLowerCase());
+  const col=(...ks)=>hd.findIndex(h=>ks.some(k=>h===k||h.includes(k)));
+  const ni=col('full name','patient name','name'),pi=col('phone','mobile','contact','tel'),ai=col('age'),si=col('sex','gender'),li=col('medical alert','alerts','allerg'),ti=col('note','remark','history');
+  const rni=ni>=0?ni:0,list=[];let skipped=0;
+  const nSex=v=>{const s=v.trim().toLowerCase();return s==='f'||s==='female'?'Female':s==='m'||s==='male'?'Male':s==='o'||s==='other'?'Other':v.trim();};
+  for(let i=1;i<rows.length;i++){
+    const c=rows[i],name=(c[rni]||'').trim();if(!name){skipped++;continue;}
+    list.push({name,phone:pi>=0?(c[pi]||'').trim():'',age:ai>=0?(c[ai]||'').trim():'',sex:si>=0?nSex(c[si]||''):'',alerts:li>=0?(c[li]||'').trim():'',notes:ti>=0?(c[ti]||'').trim():''});
+  }
+  return {list,skipped};
+}
+function readPatientCsv(file){
+  if(!file)return;const rd=new FileReader();
+  rd.onload=()=>{
+    const text=String(rd.result||''),{list,skipped}=mapCsvPatients(text);
+    if(!list.length){toast('No valid patient rows found. Include a "Name" column.');return;}
+    const preview=list.slice(0,4).map(p=>'<li><b>'+esc(p.name)+'</b>'+(p.phone?' · '+esc(p.phone):'')+'</li>').join('')+(list.length>4?'<li class="sub">…and '+(list.length-4)+' more</li>':'');
+    openSheet('Import patients (CSV)','<div class="bkstat"><div><b>'+list.length+'</b><span>Patients ready</span></div><div><b>'+skipped+'</b><span>Skipped</span></div></div><ul style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.6">'+preview+'</ul><p class="sub">Records will be added to your clinic patient list without removing existing patients.</p>',()=>{runPatientCsvImport(text,list);},'Import '+list.length);
+  };
+  rd.readAsText(file);
+}
+async function runPatientCsvImport(csvText,list){
+  toast('Importing '+list.length+' patients…');
+  if(db){
+    try{
+      const res=await fetch('/api/patients/csv',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({csvText})});
+      const out=await res.json();
+      if(!res.ok)throw new Error(out.error||'Import failed');
+      window.dispatchEvent(new Event('focus'));
+      toast('Imported '+out.imported+' patients');
+      return;
+    }catch(e){toast(e.message||'Could not import patients.');return;}
+  }
+  const now=new Date().toISOString();
+  list.forEach(p=>put('patients',uid(),{name:p.name,phone:p.phone,age:p.age,sex:p.sex,alerts:p.alerts,notes:p.notes,chart:{},plan:[],history:[],createdAt:now}));
+  toast('Imported '+list.length+' patients');
+}
+function openDataIOSheet(){
+  const bk=backupInfo.last?fmtDate(backupInfo.last.slice(0,10),{day:'numeric',month:'short',year:'numeric'}):'Never';
+  openSheet('Import & Export Data',
+    '<div class="bkstat"><div><b>'+data.patients.size+'</b><span>Patients</span></div><div><b>'+data.appointments.size+'</b><span>Appointments</span></div><div><b>'+esc(bk)+'</b><span>Last backup</span></div></div>'+
+    '<p class="label">Patient records (CSV / Excel)</p><p class="sub" style="margin-bottom:10px">Export your patient directory to Excel or import patients from a CSV spreadsheet.</p>'+
+    '<div class="tools" style="margin-bottom:16px"><button type="button" class="btn primary" data-act="csv">Export Patients (CSV)</button><button type="button" class="btn" data-act="csv-import-pick">Import Patients (CSV)</button><button type="button" class="btn" data-act="csv-sample">Sample CSV</button></div>'+
+    '<p class="label">Full Clinic Backup (JSON)</p><p class="sub" style="margin-bottom:10px">Save or restore all patients, tooth charts, appointments, lab orders and clinic settings.</p>'+
+    '<div class="tools"><button type="button" class="btn primary" data-act="backup">Download Backup (JSON)</button><button type="button" class="btn" data-act="restore-pick">Restore Backup (JSON)</button></div>',
+    ()=>{},'Done');
+}
+function normalizeBackupPayload(b){
+  if(!b||typeof b!=='object')return null;
+  if(b.app==='OraDesk'&&b.kind==='backup'&&b.data&&typeof b.data==='object')return b;
+  if(Array.isArray(b.documents)){
+    const out={patients:{},appointments:{},lab:{},settings:{}};
+    b.documents.forEach(d=>{if(d&&out[d.collection]&&d.id&&d.body&&typeof d.body==='object')out[d.collection][d.id]=d.body;});
+    return {app:'OraDesk',kind:'backup',version:1,created:b.timestamp||'',data:out};
+  }
+  return null;
 }
 function readRestore(file){
   if(!file)return;const rd=new FileReader();
-  rd.onload=()=>{let b=null;try{b=JSON.parse(rd.result);}catch(e){}
-    if(!b||b.app!=='OraDesk'||b.kind!=='backup'||!b.data||typeof b.data!=='object'){toast('This file is not an OraDesk backup.');return;}
+  rd.onload=()=>{let raw=null;try{raw=JSON.parse(rd.result);}catch(e){}
+    const b=normalizeBackupPayload(raw);
+    if(!b){toast('This file is not an OraDesk backup.');return;}
     const n=k=>b.data[k]&&typeof b.data[k]==='object'?Object.keys(b.data[k]).length:0;
     const when=b.created?new Date(b.created).toLocaleString('en-IN',{day:'numeric',month:'long',year:'numeric',hour:'numeric',minute:'2-digit'}):'an unknown date';
     openSheet('Restore backup','<p>This backup is from <b>'+esc(when)+'</b>.</p><div class="bkstat"><div><b>'+n('patients')+'</b><span>Patients</span></div><div><b>'+n('appointments')+'</b><span>Appointments</span></div><div><b>'+n('lab')+'</b><span>Lab orders</span></div></div><p class="sub">Restore adds the records in this file and replaces records with the same ID. It deletes nothing.</p>',()=>{runRestore(b);},'Restore');};
@@ -1695,7 +1775,7 @@ function patientsHTML(){
   const n=S.sel?S.sel.size:0,all=S.sel&&n===data.patients.size;
   const tools=S.sel
     ?'<button class="btn" data-act="sel-all">'+(all?'Clear selection':'Select all')+'</button><button class="btn danger" data-act="sel-del"'+(n?'':' disabled')+'>Delete'+(n?' ('+n+')':'')+'</button><button class="btn primary" data-act="sel-done">Done</button>'
-    :(data.patients.size?'<button class="btn" data-act="sel-mode">Select</button>':'')+'<button class="btn primary donly" data-act="patient-new">'+IC.plus+'New patient</button>';
+    :'<button class="btn" data-act="data-io">Import / Export</button>'+(data.patients.size?'<button class="btn" data-act="sel-mode">Select</button>':'')+'<button class="btn primary donly" data-act="patient-new">'+IC.plus+'New patient</button>';
   const dn=demoCount();
   const ask=S.sel&&S.selAsk&&n?'<div class="askbar" role="alert"><span>Delete '+n+(n===1?' patient':' patients')+' with their appointments and lab orders?</span><button class="btn" data-act="sel-cancel">Cancel</button><button class="btn primary" style="background:var(--critical)" data-act="sel-confirm">Delete '+n+'</button></div>':'';
   const demo=!S.sel&&dn?'<div class="demobar"><span>'+dn+' demo '+(dn===1?'patient is':'patients are')+' shown for the trial. Delete them before real use.</span><button class="btn sm danger" data-act="demo-del">Delete all demo data</button></div>':'';
@@ -1944,14 +2024,14 @@ function setupHTML(){
   return '<header class="vhead"><div><h1>Clinic setup</h1><p class="sub">'+(bkOk?'All set.':'One thing to do: back up your records.')+' Press a switch to turn a part on or off.</p></div></header>'+bannerHTML()+
     '<div class="sumgrid">'+
     tile('Clinic',c.name?chip('Done','ok'):chip('Add name','warn'),esc(c.name)||'Add your clinic name',(esc(c.address)||'No address yet')+'. The logo and details print on every PDF.',edit('clinic','Clinic'),true)+
-    tile('Backup',chip(bkOk?'Safe':'Back up soon',bkOk?'ok':'warn'),bkOk?'Backed up':'Not backed up lately','Last backup: '+bk+'. '+data.patients.size+' patients, '+data.appointments.size+' appointments.','<button class="btn primary" data-act="backup">Download backup</button>')+
+    tile('Backup',chip(bkOk?'Safe':'Back up soon',bkOk?'ok':'warn'),bkOk?'Backed up':'Not backed up lately','Last backup: '+bk+'. '+data.patients.size+' patients, '+data.appointments.size+' appointments.','<div class="tools"><button class="btn primary" data-act="backup">Download backup</button><button class="btn" data-act="data-io">Import / Export</button></div>')+
     tile('Departments',chip(nd+' on','ok'),nd+' department'+(nd>1?'s':''),settings.aes?'Dental OPD and Facial aesthetics.':'Dental OPD only.',tog('aes-toggle',settings.aes,'Facial aesthetics'))+
     tile('Clinicians',cls.length?chip('Done','ok'):chip('Add','warn'),cls.length?cls.length+' clinician'+(cls.length>1?'s':''):'None added',cls.length?esc(cls.map(x=>x.name).join(', ')):'Add each doctor who treats patients.',edit('clin','Clinicians'))+
     tile('Working hours',chip('Done','ok'),fmtHour(settings.dayStart)+' to '+fmtHour(settings.dayEnd),'The schedule shows these hours.',edit('hours','Working hours'))+
     tile('Finance',chip(fin()?'On':'Off',fin()?'ok':'off'),fin()?'Money is shown':'Money is hidden','Fees, payments and the Finance page. Nothing is deleted when off.',tog('fin-toggle',fin(),'Finance'))+
     tile('Chairs',chip('Done','ok'),nch+' chair'+(nch>1?'s':''),esc(settings.chairs.join(', ')),edit('chairs','Chairs'))+
     tile('Price list',chip(pset+' of '+pn.length+' set',pset===pn.length?'ok':'warn'),'Treatment prices','Fills the fee when you add a procedure to a plan.',edit('prices','Price list'))+
-    '</div><div class="sumlinks"><a href="/devices">Signed-in computers</a><button class="linkbtn" data-act="set-edit" data-k="demo">Demo data</button><button class="linkbtn" data-act="restore-pick">Restore backup</button><button class="linkbtn" data-act="csv">Patient list (CSV)</button><span class="sumnote">Only you can read or change the records in this tool.</span></div>';
+    '</div><div class="sumlinks"><a href="/devices">Signed-in computers</a><button class="linkbtn" data-act="set-edit" data-k="demo">Demo data</button><button class="linkbtn" data-act="restore-pick">Restore backup</button><button class="linkbtn" data-act="csv">Export patients (CSV)</button><button class="linkbtn" data-act="csv-import-pick">Import patients (CSV)</button><span class="sumnote">Only you can read or change the records in this tool.</span></div>';
 }
 const rf=()=>{const o={};new FormData($('#sheetForm')).forEach((v,k)=>{o[k]=String(v);});return o;};
 const chk=(id,name,on,label)=>'<label class="chkrow" for="'+id+'"><input type="checkbox" id="'+id+'" name="'+name+'" value="1"'+(on?' checked':'')+'><span>'+label+'</span></label>';
@@ -1986,8 +2066,7 @@ function setEdit(k){
   else if(k==='prices'){const pn=procNames();openSheet('Treatment price list',
     '<p class="sub">Set a standard fee. It fills the fee when you add that procedure to a plan. You can still change the fee for one patient. Leave a price empty if it varies.</p><div class="pricegrid">'+pn.map((n,i)=>'<label class="pitem"><span>'+esc(n)+'</span><span class="fee">₹<input name="p'+i+'" inputmode="numeric" autocomplete="off" value="'+((settings.prices||{})[n]||'')+'" aria-label="Price of '+esc(n)+'"></span></label>').join('')+'</div>',
     f=>{const pr=Object.assign({},settings.prices||{});pn.forEach((n,i)=>{const v=Math.max(0,Math.round(parseFloat(String(f['p'+i]||'').replace(/,/g,''))||0));if(v)pr[n]=v;else delete pr[n];});putSettings(keep({prices:pr}));},'Save prices');}
-  else if(k==='backup'){const bk=backupInfo.last?fmtDate(backupInfo.last.slice(0,10),{day:'numeric',month:'short',year:'numeric'}):'Never';
-    openSheet('Backup','<div class="bkstat"><div><b>'+data.patients.size+'</b><span>Patients</span></div><div><b>'+data.appointments.size+'</b><span>Appointments</span></div><div><b>'+esc(bk)+'</b><span>Last backup</span></div></div><p class="sub">Download a backup once a week. Keep the file on a pen drive or in Google Drive. It holds patient records, so store it safely.</p><div class="tools"><button type="button" class="btn primary" data-act="backup">Download backup</button><button type="button" class="btn" data-act="restore-pick">Restore</button><button type="button" class="btn" data-act="csv">Patient list (CSV)</button></div>',()=>{},'Done');}
+  else if(k==='backup'){openDataIOSheet();}
   else if(k==='demo')openSheet('Demo data','<p class="sub">Load 5 demo patients to show OraDesk to someone. Delete them before you add real patients.</p><div class="tools"><button type="button" class="btn" data-act="demo-load">Load 5 demo patients</button>'+(demoCount()?'<button type="button" class="btn danger" data-act="demo-del">Delete all demo data ('+demoCount()+')</button>':'')+'</div>',()=>{},'Done');
 }
 function render(){
@@ -2313,6 +2392,9 @@ function act(name,t){
     case 'logo-pick':$('#logoFile').click();break;
     case 'backup':doBackup();break;
     case 'csv':doCsv();break;
+    case 'csv-sample':doCsvSample();break;
+    case 'csv-import-pick':$('#importCsvFile').click();break;
+    case 'data-io':openDataIOSheet();break;
     case 'restore-pick':$('#restoreFile').click();break;
     case 'logo-del':{const old=brand;putBrand({logo:'',w:0,h:0});toast('Logo removed',()=>putBrand(old));break;}
     case 'chair-add':putSettings(Object.assign({},settings,{chairs:settings.chairs.concat(['Chair '+(settings.chairs.length+1)])}));break;
@@ -2329,7 +2411,7 @@ let suppress=false;
 /* Do not allow optimistic edits while database is loading/disconnected. */
 const unsafeActions = new Set(['fin-toggle','pay-new','pay-del','cl-add','cl-del','next-visit','fcond','aes-toggle','sel-confirm','demo-load','demo-del','patient-new','patient-edit','patient-del','appt-new','book-slot','appt','check','status',
  'appt-del','cond','surf','plan-quick','plan-new','stage','plan-del','recall','recall-clear',
- 'lab-new','lab-edit','lab-recv','lab-del','logo-pick','logo-del','chair-add','chair-del','restore-pick']);
+ 'lab-new','lab-edit','lab-recv','lab-del','logo-pick','logo-del','chair-add','chair-del','restore-pick','csv-import-pick']);
 document.addEventListener('click',e=>{
   if(S.status==='ready')return;
   const t=e.target.closest('[data-act]');
@@ -2357,6 +2439,7 @@ document.addEventListener('input',e=>{if(e.target.id==='search'){S.query=e.targe
 document.addEventListener('change',e=>{
   const t=e.target;
   if(t.id==='restoreFile'){readRestore(t.files&&t.files[0]);t.value='';}
+  else if(t.id==='importCsvFile'){readPatientCsv(t.files&&t.files[0]);t.value='';}
   else if(t.id==='bdate'){if(t.value){S.date=t.value;render();}}
   else if(t.id==='bchair'){S.chairF=t.value;render();}
   else if(t.id==='logoFile'){loadLogo(t.files&&t.files[0]);t.value='';}
